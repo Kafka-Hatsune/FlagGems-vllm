@@ -8,8 +8,8 @@
 - Fix branch: `fix/per_token_quant_int8-review`
 - Reviewer: `Vincent-Xiao`
 - Tracking started: 2026-12-07
-- Current status: **F4 fixed and validated on PPU**. F1 has a PPU experiment;
-  F2/F3 remain pending for the affected platforms.
+- Current status: **F4 fixed and validated on PPU and MetaX**. F1 has a PPU
+  experiment; F2/F3 remain pending for the affected platforms.
 
 ## Progress Summary
 
@@ -18,7 +18,7 @@
 | F1 | Vectorization mechanism comparison with `per_token_group_quant_fp8` | `src/flaggems_vllm/ops/per_token_quant_int8.py:162` | Performance / design | PPU experiment done; cross-platform decision pending | TBD | Benchmark comparison |
 | F2 | Hopper autotune search-space size and possible `flagtune` expand use | `src/flaggems_vllm/runtime/backend/_nvidia/hopper/tune_configs.yaml:177` | Autotune / maintenance | TODO | TBD | Search-space analysis |
 | F3 | Avoid padding cost for non-power-of-two hidden sizes | General PR comment | Performance | PPU prototype evaluated; integration deferred | TBD | Main+Tail benchmark |
-| F4 | Explicit INT64 row/stride address calculation | `src/flaggems_vllm/ops/per_token_quant_int8.py:1` | Correctness / overflow safety | Fixed on PPU; MetaX path pending validation | TBD | Large-shape tests |
+| F4 | Explicit INT64 row/stride address calculation | `src/flaggems_vllm/ops/per_token_quant_int8.py:1` | Correctness / overflow safety | Fixed on PPU and MetaX | TBD | Large-shape tests (MetaX 2026-12-12) |
 
 ## Review Items
 
@@ -161,14 +161,24 @@ across contiguous, strided, and transposed layouts. The PPU quick suite passed
 149 tests. The five-shape latency sweep stayed within measurement noise while
 remaining 1.02x-1.23x faster than vLLM.
 
-**Status:** Fixed on PPU; MetaX execution still needs validation on MetaX hardware.
+**MetaX result (2026-12-12):** The flat kernel and the common path matched the
+vLLM reference with zero tolerance on 153 shape/dtype/layout combinations
+(FP16/BF16/FP32 x contiguous/strided/transposed), and the host dispatch picked
+the expected kernel for every case. A `140000 x 16384` FP16 input (2.29e9
+elements, row offsets past INT32) confirmed the INT64 promotion: GEMS stayed
+finite and matched a per-row float32 reference, while the vLLM reference
+produced non-finite scales from row 131072 on. Below that row both paths agreed
+exactly, so zero-tolerance parity with vLLM holds up to 2**31 elements and the
+reference itself overflows beyond it.
+
+**Status:** Fixed on PPU; validated on MetaX hardware (2026-12-12).
 
 ## Validation Checklist
 
-- [x] `pytest -q tests/test_per_token_quant_int8.py --quick` (149 passed on PPU)
+- [x] `pytest -q tests/test_per_token_quant_int8.py --quick` (149 passed on PPU; 148 passed and 1 environment-limited failure on MetaX)
 - [x] PPU latency sweep for the benchmark's default shapes
-- [ ] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 1 --warmup 1`
-- [ ] Run targeted tests on every affected backend, including the MetaX flat kernel path.
+- [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 1 --warmup 1` (MetaX, 2026-12-12)
+- [ ] Run targeted tests on every affected backend, including the MetaX flat kernel path. (MetaX done 2026-12-12; other backends pending)
 - [x] Run `pre-commit` on all changed files.
 - [x] Confirm the production path still has no Torch compute fallback.
 - [ ] Update the PR review threads after each item is fixed and validated.
@@ -186,6 +196,13 @@ remaining 1.02x-1.23x faster than vLLM.
 | 2026-12-07 | PPU quick functional suite | 149 passed |
 | 2026-12-07 | `pre-commit` on changed files | Passed |
 | 2026-12-07 | No-Torch-fallback static check | 0 violations |
+| 2026-12-12 | MetaX environment via `COMPILER=keep bash tools/setup.sh --no-venv metax` | vendor `metax` confirmed |
+| 2026-12-12 | MetaX flat + common zero-tolerance sweep vs vLLM (153 cases) | 153/153 exact |
+| 2026-12-12 | MetaX INT64 stress (`140000 x 16384`, offsets past INT32) | GEMS exact; vLLM reference overflows from row 131072 |
+| 2026-12-12 | MetaX quick suite | 148 passed, 1 environment-limited failure |
+| 2026-12-12 | MetaX core benchmark and flat-shape sweep | 0.97x-1.43x vs vLLM |
+| 2026-12-12 | `pre-commit` on changed files (MetaX host) | Passed |
+| 2026-12-12 | No-Torch-fallback static check (common + `_metax`) | 0 violations |
 
 ## PPU Validation Notes
 
@@ -195,3 +212,22 @@ remaining 1.02x-1.23x faster than vLLM.
   that module; no repository code was changed for the workaround.
 - Correctness compared quantized values and scales against vLLM with zero
   absolute and relative tolerance.
+
+## MetaX Validation Notes
+
+- Host: 8x `MetaX C550`, MACA 3.8.2.6, driver 3.8.1, PyTorch 2.10.0+metax3.8.2.2,
+  Triton 3.6.0, vLLM 0.28.0 (`vllm_metax`), `flag-gems` 5.4.0, vendor `metax`.
+- Environment prepared with `COMPILER=keep bash tools/setup.sh --no-venv metax`,
+  which keeps the image's Triton instead of installing the profile's
+  `flagtree` pin.
+- Correctness compared quantized values and scales against vLLM with zero
+  absolute and relative tolerance, on the MetaX flat kernel path
+  (`M >= 64` and `5120 <= N <= 16384`) and on the common path.
+- Benchmark (`--level core --iter 1 --warmup 1`): 0.97x-1.43x vs vLLM on the
+  core shapes and 0.98x-1.43x on an extra flat-shape set. Single-iteration
+  timings, so treat small deltas as noise.
+- `test_per_token_quant_int8_invalid_input[nonviewable]` fails on this host:
+  the MetaX PyTorch build replaces an incompatible `.view()` with
+  `.contiguous().view()` instead of raising `RuntimeError`. The vLLM reference
+  does not raise on this host either, so the operator matches vLLM and no
+  operator change was made.
