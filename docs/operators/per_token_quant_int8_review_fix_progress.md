@@ -8,7 +8,7 @@
 - Fix branch: `fix/per_token_quant_int8-review`
 - Reviewer: `Vincent-Xiao`
 - Tracking started: 2026-12-07
-- Hopper manual validation guide:
+- Hopper 手工验证指南:
   `docs/operators/per_token_quant_int8_hopper_manual_validation.md`
 - Current status: **F4 fixed and validated on PPU and MetaX**. F1 was
   re-evaluated on PPU and MetaX and the contiguity hint retained; F3 Main+Tail

@@ -1,25 +1,23 @@
-# per_token_quant_int8 Hopper Manual Validation Guide
+# per_token_quant_int8 Hopper 手工验证指南
 
-This guide is for validating the remaining Hopper-specific review items without
-Codex. It assumes the operator already passes on PPU and MetaX. The goal is to
-close F1 and F2 on Hopper, record enough evidence for the PR review, and avoid
-leaving temporary experimental code in the branch.
+本文档用于在没有 Codex 的 Hopper 环境中完成剩余验证。前置条件是当前算子已经
+在 PPU 和 MetaX 上通过。目标是在 Hopper 上关闭 F1 和 F2，为 PR review 留下
+足够证据，并确保分支中不残留临时实验代码。
 
-## Remaining scope
+## 剩余范围
 
-| Item | What still needs Hopper evidence | Required output |
+| 项目 | Hopper 上还需要补的证据 | 需要产出的结果 |
 | --- | --- | --- |
-| F1 | Does `tl.max_contiguous(..., VEC_SIZE)` help or hurt on Hopper? | Hint/no-hint latency table and a keep/remove decision |
-| F2 | Is the Hopper autotune search space too large? | Raw/pruned candidate counts, cold/warm tuning time, cache size, decision |
-| Regression | Do functional tests and the core benchmark pass on Hopper? | Test and benchmark summary |
+| F1 | `tl.max_contiguous(..., VEC_SIZE)` 在 Hopper 上是有收益还是回退？ | hint/no-hint 延迟表以及保留/移除结论 |
+| F2 | Hopper autotune 搜索空间是否过大？ | 原始/裁剪后候选数、冷热调优时间、缓存大小和结论 |
+| 回归 | 功能测试和 core benchmark 是否在 Hopper 上通过？ | 测试和 benchmark 结果摘要 |
 
-F3 (Main+Tail) was evaluated on PPU and MetaX and is not adopted. It does not
-need another implementation pass on Hopper unless the core benchmark shows a
-specific padding regression that is not covered by the existing evidence.
+F3（Main+Tail）已经在 PPU 和 MetaX 上评估，结论是不采纳。除非 Hopper core
+benchmark 暴露出当前证据未覆盖的特定 padding 回退，否则不需要再做实现。
 
-## 1. Prepare the branch
+## 1. 准备分支
 
-Clone or enter the repository, then fetch the review branch from the fork:
+克隆或进入仓库后，从 fork 拉取 review 分支：
 
 ```bash
 git remote -v
@@ -29,14 +27,14 @@ git switch -c fix/per_token_quant_int8-review --track \
 git pull --ff-only
 ```
 
-Install the NVIDIA test environment:
+安装 NVIDIA 测试环境：
 
 ```bash
 pip install -U "setuptools>=64,<82" wheel packaging
 pip install --no-build-isolation -e '.[test,test-nvidia]'
 ```
 
-Record the host and software versions:
+记录硬件和软件版本：
 
 ```bash
 nvidia-smi --query-gpu=name,compute_cap,memory.total,driver_version \
@@ -58,8 +56,8 @@ print("sms", torch.cuda.get_device_properties(0).multi_processor_count)
 PY
 ```
 
-On Hopper, `vendor_name` should be `nvidia` and compute capability should be
-`(9, 0)`. Confirm that the loaded tuned config comes from the Hopper YAML:
+在 Hopper 上，`vendor_name` 应为 `nvidia`，compute capability 应为 `(9, 0)`。
+确认加载到的是 Hopper YAML 中的调优配置：
 
 ```bash
 PYTHONPATH=src python - <<'PY'
@@ -71,25 +69,22 @@ print("first config:", configs[0])
 PY
 ```
 
-The current Hopper YAML expands to 480 configs in the first generator and
-another 12 in the second generator, for 492 raw candidates before pruning.
-If this is not 492, stop and check that the active backend is really `_nvidia`
-and the architecture is `hopper`.
+当前 Hopper YAML 的第一个生成器展开 480 个配置，第二个生成器再展开 12 个，
+裁剪前共 492 个候选。如果这里不是 492，请先停止验证，检查当前后端是否确实是
+`_nvidia`、架构是否确实是 `hopper`。
 
-## 2. Functional baseline
+## 2. 功能基线
 
-Run these before performance experiments. Do not benchmark on a cache produced
-by a different source revision.
+性能实验前先跑功能测试。不要使用由其他源码版本产生的缓存做 benchmark。
 
 ```bash
 PYTHONPATH=src python -m pytest -q tests/test_per_token_quant_int8.py --quick
 PYTHONPATH=src python -m pytest -q tests/test_per_token_quant_int8.py
 ```
 
-Expected on an unchanged branch: the quick suite passes and the full suite
-passes with the large-offset test skipped by default.
+未修改分支的预期结果：quick suite 通过；完整 suite 通过，大偏移测试默认跳过。
 
-Optionally validate the INT64 large-offset path on Hopper:
+可选：在 Hopper 上验证 INT64 大偏移路径：
 
 ```bash
 FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1 \
@@ -97,13 +92,13 @@ FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1 \
   tests/test_per_token_quant_int8.py::test_per_token_quant_int8_large_offsets
 ```
 
-This allocates more than 4 GiB. Run it only when the GPU has enough free memory.
+该测试会分配超过 4 GiB 显存，只在 GPU 空闲显存足够时运行。
 
-## 3. F1: vectorization mechanism on Hopper
+## 3. F1：Hopper 上的向量化机制
 
-### 3.1 Measure the current hint version
+### 3.1 测量当前保留 hint 的版本
 
-Use a clean tuning/compile cache for a reproducible cold-cache comparison:
+使用干净的调优/编译缓存，保证冷缓存结果可复现：
 
 ```bash
 unset FLAGGEMS_DB_URL
@@ -116,13 +111,12 @@ PYTHONPATH=src python -m pytest -q \
   | tee /tmp/per_token_quant_int8_hopper_hint.txt
 ```
 
-Keep the complete output and the benchmark result JSON if the benchmark is
-configured to write one.
+保存完整输出；如果 benchmark 会写 result JSON，也一并保存。
 
-### 3.2 Measure the no-hint variant
+### 3.2 测量移除 hint 的版本
 
-Back up the operator, apply a temporary patch, and rerun the same benchmark
-with new caches. Do not commit this temporary patch.
+先备份算子文件，应用临时 patch，然后用新的缓存重跑相同 benchmark。这个 patch
+只用于实验，不能提交。
 
 ```bash
 cp src/flaggems_vllm/ops/per_token_quant_int8.py \
@@ -163,19 +157,19 @@ cp /tmp/per_token_quant_int8.py.hint.bak \
 git diff --exit-code -- src/flaggems_vllm/ops/per_token_quant_int8.py
 ```
 
-### 3.3 Record and decide
+### 3.3 记录数据并判定
 
-For each dtype/shape, record both latencies. Compute:
+对每个 dtype/shape 记录两种版本的延迟，计算：
 
 ```text
 latency_ratio = no_hint_latency / hint_latency
 ```
 
-- `latency_ratio > 1.03`: the hint is better on that case.
-- `latency_ratio < 0.97`: removing the hint is better on that case.
-- Otherwise: treat it as noise.
+- `latency_ratio > 1.03`：该 case 上保留 hint 更好。
+- `latency_ratio < 0.97`：该 case 上移除 hint 更好。
+- 其他情况：视为噪声。
 
-| dtype | shape | hint latency (ms) | no-hint latency (ms) | ratio | note |
+| dtype | shape | hint 延迟 (ms) | no-hint 延迟 (ms) | 比值 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | BF16 | (7, 512) | | | | |
 | BF16 | (7, 4096) | | | | |
@@ -185,21 +179,21 @@ latency_ratio = no_hint_latency / hint_latency
 | FP16 | ... | | | | |
 | FP32 | ... | | | | |
 
-Decision rule:
+判定规则：
 
-- Keep `tl.max_contiguous` unless the no-hint variant is at least 5% faster on
-  most core shapes and is not materially slower on any core shape.
-- If Hopper shows a large, repeatable no-hint win, do not remove the hint
-  globally: PPU and MetaX data support keeping it. Instead propose a
-  Hopper-specific schedule or a tuning parameter and document the trade-off.
-- If results are mixed or within noise, keep the hint. This is the current
-  PPU/MetaX decision and the lowest-risk outcome.
+- 除非 no-hint 版本在大多数 core shape 上至少快 5%，且在任何 core shape 上
+  都没有明显回退，否则保留 `tl.max_contiguous`。
+- 如果 Hopper 上确实出现稳定且明显的 no-hint 收益，不要全局移除 hint：PPU
+  和 MetaX 数据都支持保留它。应改为提出 Hopper 专用调度或调优参数，并记录
+  权衡。
+- 如果结果混杂或都在噪声范围内，保留 hint。这与当前 PPU/MetaX 结论一致，
+  也是风险最低的结果。
 
-## 4. F2: Hopper autotune search space
+## 4. F2：Hopper autotune 搜索空间
 
-### 4.1 Count raw and pruned candidates
+### 4.1 统计原始和裁剪后的候选数
 
-Run this after a normal import on the Hopper host:
+在 Hopper 主机上正常 import 后运行：
 
 ```bash
 PYTHONPATH=src python - <<'PY'
@@ -252,15 +246,13 @@ for dtype in dtypes:
 PY
 ```
 
-Save the output as CSV. The important number is the pruned count, not the raw
-492 candidates, because `_prune_quant_configs` removes most invalid schedules
-for each shape/dtype/layout.
+把输出保存为 CSV。重点看裁剪后的数量，而不是原始的 492 个候选，因为
+`_prune_quant_configs` 会针对每个 shape/dtype/layout 去掉大部分无效调度。
 
-### 4.2 Measure cold and warm tuning cost
+### 4.2 测量冷缓存和热缓存调优成本
 
-Run each representative shape in a fresh process with a fresh cache. The timer
-starts after imports and input allocation, so it measures the first-call tuning
-and compilation path rather than Python startup.
+每个代表性 shape 使用新进程和新缓存运行。计时从 import 和输入分配之后开始，
+因此测量的是首次调优和编译路径，而不是 Python 启动时间。
 
 ```bash
 measure_shape() {
@@ -301,33 +293,28 @@ measure_shape 2048 4096 float16
 measure_shape 2048 13824 float16
 ```
 
-Repeat with `bfloat16` and `float32` if the first pass shows the cache is large.
-To measure a warm hit, rerun the same shape in a new process with the same
-`FLAGGEMS_CACHE_DIR` and `TRITON_CACHE_DIR`.
+如果第一轮发现缓存很大，再对 `bfloat16` 和 `float32` 重复测量。要测热命中，
+用相同的 `FLAGGEMS_CACHE_DIR` 和 `TRITON_CACHE_DIR` 在新进程中重跑同一 shape。
 
-### 4.3 Decision matrix
+### 4.3 判定矩阵
 
-Use the following as engineering guidance, not as a new repository hard gate:
+以下内容是工程建议，不是新增的仓库硬 gate：
 
-- Keep the current YAML if cold first-call tuning is acceptable for each core
-  shape, warm cache hits are fast, and the pruned candidate count is small
-  enough that the cache does not grow without bound.
-- Reduce the YAML first if a few parameters dominate the candidate count but
-  are never selected for core shapes. Remove obviously invalid combinations or
-  use the existing pruning rules more aggressively.
-- Move expansion into `flagtune` only if measurements show that the current
-  YAML is both large and expensive, and the team needs a much larger search
-  space. This is a code change, not just a YAML edit: `per_token_quant_int8`
-  is not currently registered in `runtime.common.OP_KEY_ORDERS` /
-  `DEFAULT_STRATEGIES` or in `ConfigLoader._build_expand_registry`, so an
-  expand path requires a separate design and review.
+- 如果每个 core shape 的首次冷调优时间可接受、热缓存命中很快，且裁剪后的候选
+  数不会让缓存无限增长，保留当前 YAML。
+- 如果少数参数占据大部分候选数、但从未在 core shape 上被选中，优先精简 YAML。
+  删除明显无效的组合，或更积极地使用现有裁剪规则。
+- 只有测量表明当前 YAML 既大又慢，并且团队确实需要大得多的搜索空间时，才把
+  展开逻辑迁到 `flagtune`。这是代码改动，不只是改 YAML：当前
+  `per_token_quant_int8` 没有注册到 `runtime.common.OP_KEY_ORDERS` /
+  `DEFAULT_STRATEGIES`，也没有注册到 `ConfigLoader._build_expand_registry`，
+  因此 expand 路径需要单独设计和 review。
 
-Record the final decision in the progress document. If the outcome is "keep",
-the measured numbers are the evidence; no operator code change is required.
+把最终结论写回进度文档。如果结论是“保留”，测量数据就是证据，不需要改算子代码。
 
-## 5. Core benchmark and regression checks
+## 5. Core benchmark 和回归检查
 
-Run the production benchmark once more after restoring the hint version:
+恢复 hint 版本后，再跑一次正式 benchmark：
 
 ```bash
 PYTHONPATH=src python -m pytest -q \
@@ -335,7 +322,7 @@ PYTHONPATH=src python -m pytest -q \
   --level core --iter 20 --warmup 10 -s
 ```
 
-Run the static checks:
+运行静态检查：
 
 ```bash
 python tools/ci_checks/check_no_torch_fallback.py \
@@ -344,7 +331,7 @@ python tools/ci_checks/check_no_torch_fallback.py \
 pre-commit run --all-files
 ```
 
-If `pre-commit` is unavailable, run the equivalent hooks directly:
+如果 `pre-commit` 不可用，直接运行等价 hook：
 
 ```bash
 black --check tests/test_per_token_quant_int8.py
@@ -352,30 +339,29 @@ isort --profile black --check-only tests/test_per_token_quant_int8.py
 flake8 tests/test_per_token_quant_int8.py
 ```
 
-## 6. Update the progress document
+## 6. 更新进度文档
 
-Edit `docs/operators/per_token_quant_int8_review_fix_progress.md`:
+编辑 `docs/operators/per_token_quant_int8_review_fix_progress.md`：
 
-1. Add a `Hopper result` paragraph under F1 with the latency table summary and
-   the keep/remove decision.
-2. Add a `Hopper result` paragraph under F2 with raw/pruned counts, cold/warm
-   tuning time, cache size, and the keep/reduce/expand decision.
-3. Update the F1/F2 status cells and the current-status summary.
-4. Add the Hopper rows to the Validation Checklist and Progress Log.
-5. If F2 says "keep", explicitly state that no code change is required.
+1. 在 F1 下增加 `Hopper result` 段落，包含延迟表摘要和保留/移除结论。
+2. 在 F2 下增加 `Hopper result` 段落，包含原始/裁剪候选数、冷热调优时间、
+   缓存大小，以及保留/精简/expand 结论。
+3. 更新 F1/F2 状态单元格和当前状态摘要。
+4. 在 Validation Checklist 和 Progress Log 中增加 Hopper 行。
+5. 如果 F2 结论是“保留”，明确写明不需要改代码。
 
-Use this template:
+使用以下模板：
 
 ```markdown
-**Hopper result (YYYY-MM-DD):** F1 hint/no-hint comparison:
-"<summary>". Decision: keep `tl.max_contiguous` / remove on Hopper only.
+**Hopper result (YYYY-MM-DD):** F1 hint/no-hint 对照结果：
+"<摘要>"。结论：保留 `tl.max_contiguous` / 仅在 Hopper 上移除。
 
-F2 raw candidates: 492. Pruned candidates and cold-cache tuning:
-"<table or summary>". Cache size: "<size>". Decision: keep current YAML /
-reduce candidates / move to flagtune expand.
+F2 原始候选数：492。裁剪后候选数和冷缓存调优结果：
+"<表格或摘要>"。缓存大小："<大小>"。结论：保留当前 YAML /
+精简候选 / 迁移到 flagtune expand。
 ```
 
-Commit and push only after the temporary no-hint patch has been reverted:
+确认临时 no-hint patch 已回滚后再提交和推送：
 
 ```bash
 git status --short
@@ -386,15 +372,15 @@ git commit -m "docs(per_token_quant_int8): record Hopper validation"
 git push <FORK_REMOTE> fix/per_token_quant_int8-review
 ```
 
-## Final checklist
+## 最终检查清单
 
-- [ ] Hopper hardware/software versions recorded.
-- [ ] Quick and full functional tests recorded.
-- [ ] Optional large-offset test recorded if memory allows.
-- [ ] F1 hint/no-hint benchmark recorded and temporary patch reverted.
-- [ ] F2 raw/pruned candidate counts and tuning time recorded.
-- [ ] F2 decision recorded as keep, reduce, or expand.
-- [ ] Core benchmark recorded.
-- [ ] No-Torch-fallback check passed.
-- [ ] Progress document updated.
-- [ ] Branch pushed to the review fork.
+- [ ] 已记录 Hopper 硬件和软件版本。
+- [ ] 已记录 quick 和完整功能测试结果。
+- [ ] 显存允许时，已记录大偏移测试结果。
+- [ ] 已记录 F1 hint/no-hint benchmark，临时 patch 已回滚。
+- [ ] 已记录 F2 原始/裁剪候选数和调优时间。
+- [ ] 已记录 F2 结论：保留、精简或 expand。
+- [ ] 已记录 core benchmark。
+- [ ] No-Torch-fallback 检查通过。
+- [ ] 进度文档已更新。
+- [ ] 分支已推送到 review fork。
