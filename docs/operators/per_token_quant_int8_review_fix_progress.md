@@ -8,19 +8,21 @@
 - Fix branch: `fix/per_token_quant_int8-review`
 - Reviewer: `Vincent-Xiao`
 - Tracking started: 2026-12-07
-- Current status: **F4 fixed and validated on PPU and MetaX**. On PPU, F1 was
-  re-evaluated and the contiguity hint retained, while F3 Main+Tail was
-  evaluated but not adopted. F2 remains Hopper-specific, and cross-platform
-  confirmation of the F1/F3 decisions is still pending.
+- Hopper manual validation guide:
+  `docs/operators/per_token_quant_int8_hopper_manual_validation.md`
+- Current status: **F4 fixed and validated on PPU and MetaX**. F1 was
+  re-evaluated on PPU and MetaX and the contiguity hint retained; F3 Main+Tail
+  was evaluated on both platforms but not adopted. F2 remains Hopper-specific,
+  and NVIDIA confirmation of the F1 decision is still pending.
 
 ## Progress Summary
 
 | ID | Review item | Location | Type | Status | Owner | Validation |
 | --- | --- | --- | --- | --- | --- | --- |
-| F1 | Vectorization mechanism comparison with `per_token_group_quant_fp8` | `src/flaggems_vllm/ops/per_token_quant_int8.py:162` | Performance / design | PPU decision: keep hint; cross-platform confirmation pending | TBD | Benchmark comparison |
+| F1 | Vectorization mechanism comparison with `per_token_group_quant_fp8` | `src/flaggems_vllm/ops/per_token_quant_int8.py:162` | Performance / design | PPU + MetaX decision: keep hint; NVIDIA confirmation pending | TBD | Benchmark comparison |
 | F2 | Hopper autotune search-space size and possible `flagtune` expand use | `src/flaggems_vllm/runtime/backend/_nvidia/hopper/tune_configs.yaml:177` | Autotune / maintenance | TODO | TBD | Search-space analysis |
-| F3 | Avoid padding cost for non-power-of-two hidden sizes | General PR comment | Performance | PPU evaluation complete; not adopted | TBD | Main+Tail benchmark |
-| F4 | Explicit INT64 row/stride address calculation | `src/flaggems_vllm/ops/per_token_quant_int8.py:1` | Correctness / overflow safety | Fixed on PPU and MetaX | TBD | Large-shape tests (MetaX 2026-12-12) |
+| F3 | Avoid padding cost for non-power-of-two hidden sizes | General PR comment | Performance | PPU + MetaX evaluation complete; not adopted | TBD | Main+Tail benchmark |
+| F4 | Explicit INT64 row/stride address calculation | `src/flaggems_vllm/ops/per_token_quant_int8.py:1` | Correctness / overflow safety | Fixed on PPU and MetaX; opt-in regression added | TBD | Large-shape tests (MetaX 2026-12-12) |
 
 ## Review Items
 
@@ -66,10 +68,19 @@ restating `tl.arange` contiguity.
 
 The PPU result therefore supports keeping the hint: it is not a blanket
 restriction on contiguity inference and is beneficial for selected FP32 and
-strided schedules. NVIDIA/MetaX confirmation is still required before treating
-this as a cross-platform decision.
+strided schedules. NVIDIA confirmation is still required before treating this
+as a fully cross-vendor decision.
 
-**Status:** PPU decision: keep `max_contiguous`; cross-platform confirmation pending.
+**MetaX result (2026-12-12):** The same fixed-configuration sweep was repeated
+on MetaX C550 with `VEC_SIZE` 8/16 and `num_warps` 4/8. On common-kernel shapes,
+the hint/no-hint ratio stayed within +/-1.5%, i.e. measurement noise. On the
+MetaX flat path, contiguous layouts were also neutral to favorable (hint up to
+18% faster for selected FP32 shapes and never materially slower), while strided
+and transposed layouts were 14%-50% faster with the hint. Correctness matched
+vLLM exactly in every timed case. MetaX therefore also supports keeping the
+hint rather than removing it or making it backend-specific.
+
+**Status:** PPU + MetaX decision: keep `max_contiguous`; NVIDIA confirmation pending.
 
 ### F2: Hopper autotune search space
 
@@ -142,7 +153,15 @@ shape whitelist would overfit the benchmark and is not justified by the current
 data. The current autotuned path is therefore retained; Main+Tail remains an
 option only if a later workload-specific PPU path is explicitly scoped.
 
-**Status:** PPU evaluation complete; not adopted due to inconsistent gains.
+**MetaX result (2026-12-12):** A padded vs Main+Tail sweep was run at `M=4096`
+for widths 5137, 5500, 6500, 5120, 6144, 7168, 8000, and 13824 on all three
+dtypes. Main+Tail was 10%-23% faster for 5120, 10%-14% faster for 5500, and
+2%-9% faster for 6144, but neutral for 5137 and 9%-35% slower for
+6500/7168/8000/13824. The crossover is not predictable from padding alone, so
+the MetaX data leads to the same conclusion as PPU: do not add a general
+Main+Tail path or a benchmark-specific width whitelist.
+
+**Status:** PPU + MetaX evaluation complete; not adopted due to inconsistent gains.
 
 ### F4: INT64 address calculation
 
@@ -168,7 +187,7 @@ INT64, or adding explicit input-range constraints and safe dispatch.
 
 - [x] Convert row offsets and stride-based offsets to `tl.int64` before multiplication.
 - [x] Audit every input/output pointer expression in both the common and MetaX paths.
-- [ ] Add large-offset tests or document explicit supported limits if full INT64 indexing is not
+- [x] Add large-offset tests or document explicit supported limits if full INT64 indexing is not
       feasible on every backend.
 - [x] Confirm there is no measurable regression in the normal shape range.
 
@@ -194,17 +213,30 @@ produced non-finite scales from row 131072 on. Below that row both paths agreed
 exactly, so zero-tolerance parity with vLLM holds up to 2**31 elements and the
 reference itself overflows beyond it.
 
-**Status:** Fixed on PPU; validated on MetaX hardware (2026-12-12).
+The stress case is now preserved as an opt-in regression,
+`test_per_token_quant_int8_large_offsets`. It uses the same `140000 x 16384`
+allocation for the flat input/output paths and a `70M` row-stride view with
+`M=32` for the common input path. It is skipped by default because it allocates
+more than 4 GiB; enable it with
+`FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1`.
+
+**Status:** Fixed on PPU and MetaX; MetaX regression test added (2026-12-12).
 
 ## Validation Checklist
 
-- [x] `pytest -q tests/test_per_token_quant_int8.py --quick` (149 passed on PPU; 148 passed and 1 environment-limited failure on MetaX)
+- [x] `pytest -q tests/test_per_token_quant_int8.py --quick` (149 passed on PPU; 149 passed and 1 opt-in test skipped on MetaX)
+- [x] `pytest -q tests/test_per_token_quant_int8.py` (320 passed and 1 opt-in test skipped on MetaX)
+- [x] `FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1 pytest -q tests/test_per_token_quant_int8.py::test_per_token_quant_int8_large_offsets` (MetaX, 2026-12-12)
 - [x] PPU latency sweep for the benchmark's default shapes
 - [x] F1: PPU expanded vectorization sweep across FP16/BF16/FP32, layouts,
       `VEC_SIZE`, and `num_warps`, plus generated-code comparison. Decision:
       keep `tl.max_contiguous`.
+- [x] F1: MetaX common/flat vectorization sweep. Decision: keep
+      `tl.max_contiguous`.
 - [x] F3: PPU Main+Tail correctness suite and hidden-size sweep
       (`5120`-`8000`). Decision: do not adopt because gains are inconsistent.
+- [x] F3: MetaX Main+Tail performance sweep (`4096` x `5120`-`13824`).
+      Decision: do not adopt because gains are inconsistent.
 - [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 1 --warmup 1` (MetaX, 2026-12-12)
 - [ ] Run targeted tests on every affected backend, including the MetaX flat kernel path. (MetaX done 2026-12-12; other backends pending)
 - [x] Run `pre-commit` on all changed files.
@@ -233,6 +265,11 @@ reference itself overflows beyond it.
 | 2026-12-12 | MetaX core benchmark and flat-shape sweep | 0.97x-1.43x vs vLLM |
 | 2026-12-12 | `pre-commit` on changed files (MetaX host) | Passed |
 | 2026-12-12 | No-Torch-fallback static check (common + `_metax`) | 0 violations |
+| 2026-12-12 | F1: MetaX common + flat vectorization sweep | Keep hint; common neutral, flat strided/transposed 14%-50% faster |
+| 2026-12-12 | F3: MetaX Main+Tail sweep (`M=4096`, widths 5120-13824) | Mixed 10%-23% wins and 9%-35% losses; not adopted |
+| 2026-12-12 | F4: opt-in large-offset regression test | Added and passed on MetaX |
+| 2026-12-12 | MetaX invalid-input mismatch | Test now follows vLLM behavior; quick suite 149 passed, 1 skipped |
+| 2026-12-12 | MetaX core benchmark rerun (`--iter 20 --warmup 10`) | 0.985x-1.27x vs vLLM; one-iteration FP16 outlier did not reproduce |
 
 ## PPU Validation Notes
 
@@ -247,6 +284,9 @@ reference itself overflows beyond it.
 
 - Host: 8x `MetaX C550`, MACA 3.8.2.6, driver 3.8.1, PyTorch 2.10.0+metax3.8.2.2,
   Triton 3.6.0, vLLM 0.28.0 (`vllm_metax`), `flag-gems` 5.4.0, vendor `metax`.
+- The 2026-12-12 F1/F3/F4 follow-up rerun used the current workspace
+  environment: PyTorch 2.10.0+metax3.8.1.0, Triton 3.6.0 (FlagTree), vLLM
+  0.24.0 with the `fl` plugin, vendor `metax`.
 - Environment prepared with `COMPILER=keep bash tools/setup.sh --no-venv metax`,
   which keeps the image's Triton instead of installing the profile's
   `flagtree` pin.
@@ -256,8 +296,14 @@ reference itself overflows beyond it.
 - Benchmark (`--level core --iter 1 --warmup 1`): 0.97x-1.43x vs vLLM on the
   core shapes and 0.98x-1.43x on an extra flat-shape set. Single-iteration
   timings, so treat small deltas as noise.
-- `test_per_token_quant_int8_invalid_input[nonviewable]` fails on this host:
-  the MetaX PyTorch build replaces an incompatible `.view()` with
-  `.contiguous().view()` instead of raising `RuntimeError`. The vLLM reference
-  does not raise on this host either, so the operator matches vLLM and no
-  operator change was made.
+- The follow-up core rerun (`--iter 20 --warmup 10`) measured 0.985x-1.27x vs
+  vLLM. A one-iteration FP16 `(7, 4096)` result of 0.54x did not reproduce with
+  more iterations and is treated as noise.
+- `test_per_token_quant_int8_invalid_input[nonviewable]` is environment
+  dependent: the MetaX PyTorch build replaces an incompatible `.view()` with
+  `.contiguous().view()` instead of raising `RuntimeError`, and the vLLM
+  reference does not raise either. The test now compares GEMS against the vLLM
+  reference behavior (exception type or successful output) instead of assuming
+  official PyTorch view semantics.
+- The opt-in large-offset regression passed on MetaX with
+  `FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1`.

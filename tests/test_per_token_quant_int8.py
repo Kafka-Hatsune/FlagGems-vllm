@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+
 import pytest
 import torch
 from vllm.model_executor.layers.quantization.utils.int8_utils import (
@@ -22,6 +24,10 @@ import flaggems_vllm
 
 from . import accuracy_utils as utils
 from .conftest import QUICK_MODE
+
+RUN_LARGE_OFFSET_TESTS = not QUICK_MODE and os.environ.get(
+    "FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS", "0"
+).lower() in {"1", "true", "yes", "on"}
 
 DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 SHAPES = (
@@ -208,9 +214,62 @@ def test_per_token_quant_int8_invalid_input(case):
     else:
         x = torch.empty((2, 3, 4), device=flaggems_vllm.device).transpose(0, 1)
         error = RuntimeError
-    for op in (vllm_per_token_quant_int8, flaggems_vllm.per_token_quant_int8):
-        with pytest.raises(error):
-            op(x)
+
+    def run(op):
+        try:
+            return op(x), None
+        except Exception as exc:
+            return None, exc
+
+    ref, ref_error = run(vllm_per_token_quant_int8)
+    gems, gems_error = run(flaggems_vllm.per_token_quant_int8)
+    if ref_error is None:
+        # Some vendor PyTorch builds replace a non-viewable ``.view()`` with
+        # ``contiguous().view()``, so vLLM itself succeeds on those hosts.
+        # Follow the reference behavior instead of assuming an exception.
+        assert gems_error is None
+        torch.testing.assert_close(gems[0], ref[0], rtol=0, atol=0)
+        torch.testing.assert_close(gems[1], ref[1], rtol=0, atol=0, equal_nan=True)
+    else:
+        assert isinstance(ref_error, error)
+        assert type(gems_error) is type(ref_error)
+
+
+@pytest.mark.per_token_quant_int8
+@pytest.mark.skipif(
+    not RUN_LARGE_OFFSET_TESTS,
+    reason="set FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1 to allocate >4 GiB",
+)
+def test_per_token_quant_int8_large_offsets():
+    device = flaggems_vllm.device
+    m, n = 140_000, 16_384
+    x = torch.randn((m, n), dtype=torch.float16, device=device)
+    x[0].fill_(-3.75)
+    x[-1].fill_(4.25)
+
+    q, scales = flaggems_vllm.per_token_quant_int8(x)
+    assert torch.isfinite(scales).all()
+    for row_idx in (0, 65_535, 131_071, 131_072, m - 1):
+        row = x[row_idx].to(torch.float32)
+        absmax = row.abs().max().clamp_min(1e-10)
+        scaled = row * (127.0 / absmax)
+        expected_q = torch.where(
+            scaled >= 0,
+            torch.floor(scaled + 0.5),
+            torch.ceil(scaled - 0.5),
+        ).to(torch.int8)
+        torch.testing.assert_close(q[row_idx], expected_q, rtol=0, atol=0)
+        torch.testing.assert_close(
+            scales[row_idx], (absmax / 127.0).reshape(1), rtol=0, atol=0
+        )
+
+    # M < 64 takes the common kernel. The 70M row stride crosses INT32 after
+    # the last row while staying inside the same allocation.
+    strided = torch.as_strided(x.view(-1), (32, n), (70_000_000, 1))
+    ref_q, ref_scale = vllm_per_token_quant_int8(strided)
+    q_strided, scale_strided = flaggems_vllm.per_token_quant_int8(strided)
+    torch.testing.assert_close(q_strided, ref_q, rtol=0, atol=0)
+    torch.testing.assert_close(scale_strided, ref_scale, rtol=0, atol=0, equal_nan=True)
 
 
 @pytest.mark.per_token_quant_int8
