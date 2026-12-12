@@ -8,16 +8,18 @@
 - Fix branch: `fix/per_token_quant_int8-review`
 - Reviewer: `Vincent-Xiao`
 - Tracking started: 2026-12-07
-- Current status: **F4 fixed and validated on PPU and MetaX**. F1 has a PPU
-  experiment; F2/F3 remain pending for the affected platforms.
+- Current status: **F4 fixed and validated on PPU and MetaX**. On PPU, F1 was
+  re-evaluated and the contiguity hint retained, while F3 Main+Tail was
+  evaluated but not adopted. F2 remains Hopper-specific, and cross-platform
+  confirmation of the F1/F3 decisions is still pending.
 
 ## Progress Summary
 
 | ID | Review item | Location | Type | Status | Owner | Validation |
 | --- | --- | --- | --- | --- | --- | --- |
-| F1 | Vectorization mechanism comparison with `per_token_group_quant_fp8` | `src/flaggems_vllm/ops/per_token_quant_int8.py:162` | Performance / design | PPU experiment done; cross-platform decision pending | TBD | Benchmark comparison |
+| F1 | Vectorization mechanism comparison with `per_token_group_quant_fp8` | `src/flaggems_vllm/ops/per_token_quant_int8.py:162` | Performance / design | PPU decision: keep hint; cross-platform confirmation pending | TBD | Benchmark comparison |
 | F2 | Hopper autotune search-space size and possible `flagtune` expand use | `src/flaggems_vllm/runtime/backend/_nvidia/hopper/tune_configs.yaml:177` | Autotune / maintenance | TODO | TBD | Search-space analysis |
-| F3 | Avoid padding cost for non-power-of-two hidden sizes | General PR comment | Performance | PPU prototype evaluated; integration deferred | TBD | Main+Tail benchmark |
+| F3 | Avoid padding cost for non-power-of-two hidden sizes | General PR comment | Performance | PPU evaluation complete; not adopted | TBD | Main+Tail benchmark |
 | F4 | Explicit INT64 row/stride address calculation | `src/flaggems_vllm/ops/per_token_quant_int8.py:1` | Correctness / overflow safety | Fixed on PPU and MetaX | TBD | Large-shape tests (MetaX 2026-12-12) |
 
 ## Review Items
@@ -50,16 +52,24 @@ The reviewer asks for:
       contiguity inference is being limited.
 - [x] Add a short design note comparing the two vectorization strategies.
 - [x] Benchmark the current approach against a variant closer to `per_token_group_quant_fp8`.
-- [ ] Keep the faster approach, or document why the alternatives are unsuitable.
+- [x] Keep the faster approach, or document why the alternatives are unsuitable.
 
-**PPU result (2026-12-07):** A fixed-config comparison of
-`tl.max_contiguous(tl.arange(...), VEC_SIZE)` against plain `tl.arange(...)`
-showed only noise-level differences. The deltas were +1.65%, +0.48%, -0.11%,
-and -0.20% on `(7, 4096)`, `(2048, 4096)`, `(2048, 13824)`, and
-`(4096, 5120)` respectively. The current hint does not measurably restrict PPU
-vectorization, but the final decision still needs NVIDIA/MetaX coverage.
+**PPU result (2026-12-12):** The earlier bf16-only comparison was noise-level,
+so the sweep was expanded to FP16/BF16/FP32, five representative shapes,
+contiguous/strided/transposed layouts, `VEC_SIZE` 8/16, and `num_warps` 4/8.
+Removing `tl.max_contiguous` produced repeatable regressions in several fixed
+configurations: about 9% for FP32 `(1024, 4096)` with `VEC_SIZE=8,
+num_warps=4`, 7% for FP32 `(2048, 13824)`, 5% for FP32 `(4096, 5120)`, and
+13% for strided BF16 `(1024, 4096)`. The compiled TTIR/TTGIR/LLVM/HGBIN also
+changed, confirming that `VEC_SIZE` affects code generation rather than merely
+restating `tl.arange` contiguity.
 
-**Status:** PPU experiment complete; cross-platform decision pending.
+The PPU result therefore supports keeping the hint: it is not a blanket
+restriction on contiguity inference and is beneficial for selected FP32 and
+strided schedules. NVIDIA/MetaX confirmation is still required before treating
+this as a cross-platform decision.
+
+**Status:** PPU decision: keep `max_contiguous`; cross-platform confirmation pending.
 
 ### F2: Hopper autotune search space
 
@@ -107,19 +117,32 @@ registers, and quantizing the Main and Tail tiles separately.
 
 - [x] Compare the current power-of-two tile with a Main+Tail decomposition on common widths such
       as 5120 and 16384.
-- [ ] Reuse `_decompose_main_tail()` where practical, or document why its structure is not a good
+- [x] Reuse `_decompose_main_tail()` where practical, or document why its structure is not a good
       fit for this kernel.
 - [x] Verify that the shared AbsMax is computed consistently across Main and Tail tiles.
 - [x] Benchmark register usage, reduction cost, and end-to-end latency.
 
-**PPU result (2026-12-07):** A `4096 + 1024` prototype was exact against vLLM
-and reached ~1.19x and ~1.32x vLLM speedup on `(1024, 5120)` and `(1024, 5137)`
-with 16 warps. Compared with the current autotuned GEMS path, however, the gain
-was only ~2.6% on `(4096, 5120)` and ~4.2% on `(1024, 5137)`, while small
-workloads such as `(7, 5120)` were slower. The prototype is not adopted globally
-without a broader shape sweep and a tuned dispatch threshold.
+**PPU result (2026-12-12):** Main+Tail was expanded to all three dtypes,
+contiguous/strided/transposed layouts, and NaN/Inf/tie/zero patterns. It matched
+vLLM exactly in every correctness case. Performance, however, was
+shape-dependent:
 
-**Status:** PPU prototype evaluated; global integration deferred.
+- `(4096, 5137)`: 12-16% faster than the current autotuned path for FP16/BF16,
+  and about 6% faster for FP32.
+- `(4096, 5500)`: roughly 9% faster for FP16/BF16, 3% for FP32.
+- `(4096, 6500)`: roughly 6-7% faster for FP16/BF16, 3% for FP32.
+- `(4096, 5120)`: only about 3% faster for FP16/BF16 and slightly slower for
+  FP32.
+- `(4096, 6144)`, `(4096, 7168)`, and `(4096, 8000)`: no consistent win, with
+  some dtypes/widths slower.
+
+The N sweep shows that a general dispatch rule cannot be derived from padding
+alone: similarly padded widths land on both sides of the crossover. A PPU-only
+shape whitelist would overfit the benchmark and is not justified by the current
+data. The current autotuned path is therefore retained; Main+Tail remains an
+option only if a later workload-specific PPU path is explicitly scoped.
+
+**Status:** PPU evaluation complete; not adopted due to inconsistent gains.
 
 ### F4: INT64 address calculation
 
@@ -177,6 +200,11 @@ reference itself overflows beyond it.
 
 - [x] `pytest -q tests/test_per_token_quant_int8.py --quick` (149 passed on PPU; 148 passed and 1 environment-limited failure on MetaX)
 - [x] PPU latency sweep for the benchmark's default shapes
+- [x] F1: PPU expanded vectorization sweep across FP16/BF16/FP32, layouts,
+      `VEC_SIZE`, and `num_warps`, plus generated-code comparison. Decision:
+      keep `tl.max_contiguous`.
+- [x] F3: PPU Main+Tail correctness suite and hidden-size sweep
+      (`5120`-`8000`). Decision: do not adopt because gains are inconsistent.
 - [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 1 --warmup 1` (MetaX, 2026-12-12)
 - [ ] Run targeted tests on every affected backend, including the MetaX flat kernel path. (MetaX done 2026-12-12; other backends pending)
 - [x] Run `pre-commit` on all changed files.
@@ -196,6 +224,8 @@ reference itself overflows beyond it.
 | 2026-12-07 | PPU quick functional suite | 149 passed |
 | 2026-12-07 | `pre-commit` on changed files | Passed |
 | 2026-12-07 | No-Torch-fallback static check | 0 violations |
+| 2026-12-12 | F1: expanded PPU vectorization sweep and compiled-code comparison | Keep `tl.max_contiguous`; cross-platform confirmation pending |
+| 2026-12-12 | F3: expanded PPU Main+Tail correctness and hidden-size sweep | Exact correctness; gains inconsistent, so not adopted |
 | 2026-12-12 | MetaX environment via `COMPILER=keep bash tools/setup.sh --no-venv metax` | vendor `metax` confirmed |
 | 2026-12-12 | MetaX flat + common zero-tolerance sweep vs vLLM (153 cases) | 153/153 exact |
 | 2026-12-12 | MetaX INT64 stress (`140000 x 16384`, offsets past INT32) | GEMS exact; vLLM reference overflows from row 131072 |
