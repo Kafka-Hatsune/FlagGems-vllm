@@ -71,8 +71,21 @@ COMMON_SHAPES = (
 )
 
 
+def _vllm_reference(x):
+    """Evaluate vLLM's reference on the logical values of ``x``.
+
+    Older vLLM releases assert that the input is contiguous. Per-token
+    quantization is row-wise and elementwise, so materializing a contiguous
+    copy of a strided, transposed, or broadcast view produces the same
+    reference values while the GEMS kernel still runs on the original layout.
+    """
+    if not x.is_contiguous():
+        x = x.contiguous()
+    return vllm_per_token_quant_int8(x)
+
+
 def _check_quantization(x, quant_op=flaggems_vllm.per_token_quant_int8):
-    ref_q, ref_scale = vllm_per_token_quant_int8(x)
+    ref_q, ref_scale = _vllm_reference(x)
     q, scale = quant_op(x)
     assert q.shape == x.shape and q.dtype == torch.int8
     assert scale.shape == x.shape[:-1] + (1,) and scale.dtype == torch.float32
@@ -231,6 +244,12 @@ def test_per_token_quant_int8_invalid_input(case):
         torch.testing.assert_close(gems[0], ref[0], rtol=0, atol=0)
         torch.testing.assert_close(gems[1], ref[1], rtol=0, atol=0, equal_nan=True)
     else:
+        assert isinstance(gems_error, error)
+        if isinstance(ref_error, AssertionError) and not x.is_contiguous():
+            # Older vLLM releases reject strided inputs before reaching the
+            # view() path this case exercises. GEMS supports strided layouts,
+            # so only require that it still rejects the non-viewable shape.
+            return
         assert isinstance(ref_error, error)
         assert type(gems_error) is type(ref_error)
 
@@ -266,7 +285,7 @@ def test_per_token_quant_int8_large_offsets():
     # M < 64 takes the common kernel. The 70M row stride crosses INT32 after
     # the last row while staying inside the same allocation.
     strided = torch.as_strided(x.view(-1), (32, n), (70_000_000, 1))
-    ref_q, ref_scale = vllm_per_token_quant_int8(strided)
+    ref_q, ref_scale = _vllm_reference(strided)
     q_strided, scale_strided = flaggems_vllm.per_token_quant_int8(strided)
     torch.testing.assert_close(q_strided, ref_q, rtol=0, atol=0)
     torch.testing.assert_close(scale_strided, ref_scale, rtol=0, atol=0, equal_nan=True)
@@ -318,7 +337,7 @@ def test_per_token_quant_int8_reduction_and_row_tails(
     )
     x[6, ::16] = float("nan")
 
-    ref_q, ref_scale = vllm_per_token_quant_int8(x)
+    ref_q, ref_scale = _vllm_reference(x)
     q = torch.empty((m, n), device=x.device, dtype=torch.int8)
     scale = torch.empty((m, 1), device=x.device, dtype=torch.float32)
     # Exercise each new schedule even when autotune prefers the original path.
