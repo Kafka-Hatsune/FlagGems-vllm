@@ -5,24 +5,33 @@
 - PR: #956 `[Hopper][Metax][PPU][Mthreads][Hygon]: add optimized per_token_quant_int8 Triton operator`
 - Source branch: `Kafka-Hatsune:ops/per_token_quant_int8`
 - Source commit: `b452f523f67f70536f11afd2e93c658a6e6306b5`
+- Current PR head: `Kafka-Hatsune:ops/per_token_quant_int8@a3dce50`
+  (source-only updates `9d1ceac` INT64 fix and `4946bfc` Hygon short-row prune,
+  plus a merge of `upstream/main@2f1cdf7`; the PR description still shows the
+  old `b452f52` validation data)
 - Fix branch: `fix/per_token_quant_int8-review`
 - Reviewer: `Vincent-Xiao`
 - Tracking started: 2026-12-07
 - Hopper 手工验证指南:
   `docs/operators/per_token_quant_int8_hopper_manual_validation.md`
-- Current status: **F1/F2/F4 closed on Hopper; F4 also validated on PPU and
-  MetaX**. F1 was re-evaluated on PPU, MetaX, and Hopper and the contiguity hint
-  retained; F2 was evaluated on Hopper and the current YAML retained; F3
-  Main+Tail was evaluated on PPU and MetaX but not adopted.
+- Current status: **F1/F2/F4 closed on Hopper; F4 also validated on PPU,
+  MetaX, and Hygon**. F1 was re-evaluated on PPU, MetaX, and Hopper and the
+  contiguity hint retained; F2 was evaluated on Hopper and the current YAML
+  retained; F3 Main+Tail was evaluated on PPU and MetaX but not adopted. Hygon
+  is functionally validated end-to-end and its short-row performance gap is
+  fixed with a vendor-scoped autotune prune. All four review comments were
+  replied to on 2026-12-14, and the PR head has been updated and merged with
+  current `main`. Remaining: MThreads config/validation and refreshing the PR
+  description validation/performance tables.
 
 ## Progress Summary
 
 | ID | Review item | Location | Type | Status | Owner | Validation |
 | --- | --- | --- | --- | --- | --- | --- |
-| F1 | Vectorization mechanism comparison with `per_token_group_quant_fp8` | `src/flaggems_vllm/ops/per_token_quant_int8.py:162` | Performance / design | PPU + MetaX + Hopper decision: keep hint | TBD | Benchmark comparison |
+| F1 | Vectorization mechanism comparison with `per_token_group_quant_fp8` | `src/flaggems_vllm/ops/per_token_quant_int8.py:170` | Performance / design | PPU + MetaX + Hopper decision: keep hint | TBD | Benchmark comparison |
 | F2 | Hopper autotune search-space size and possible `flagtune` expand use | `src/flaggems_vllm/runtime/backend/_nvidia/hopper/tune_configs.yaml:177` | Autotune / maintenance | Hopper evaluated: retain current YAML | TBD | Search-space analysis |
 | F3 | Avoid padding cost for non-power-of-two hidden sizes | General PR comment | Performance | PPU + MetaX evaluation complete; not adopted | TBD | Main+Tail benchmark |
-| F4 | Explicit INT64 row/stride address calculation | `src/flaggems_vllm/ops/per_token_quant_int8.py:1` | Correctness / overflow safety | Fixed on PPU, MetaX, and Hopper; opt-in regression added | TBD | Large-shape tests (MetaX 2026-12-12; Hopper 2026-12-14) |
+| F4 | Explicit INT64 row/stride address calculation | `src/flaggems_vllm/ops/per_token_quant_int8.py:168` | Correctness / overflow safety | Fixed on PPU, MetaX, Hopper, and Hygon; opt-in regression added | TBD | Large-shape tests (MetaX 2026-12-12; Hopper/Hygon 2026-12-14) |
 
 ## Review Items
 
@@ -241,14 +250,14 @@ allocation for the flat input/output paths and a `70M` row-stride view with
 more than 4 GiB; enable it with
 `FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1`.
 
-**Status:** Fixed on PPU, MetaX, and Hopper; the opt-in large-offset regression
-passes on all three (Hopper 2026-12-14).
+**Status:** Fixed on PPU, MetaX, Hopper, and Hygon; the opt-in large-offset
+regression passes on all four (Hopper/Hygon 2026-12-14).
 
 ## Validation Checklist
 
-- [x] `pytest -q tests/test_per_token_quant_int8.py --quick` (149 passed on PPU; 149 passed and 1 opt-in test skipped on MetaX; 149 passed and 1 skipped on Hopper, 2026-12-14)
-- [x] `pytest -q tests/test_per_token_quant_int8.py` (320 passed and 1 opt-in test skipped on MetaX; 320 passed and 1 skipped on Hopper, 2026-12-14)
-- [x] `FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1 pytest -q tests/test_per_token_quant_int8.py::test_per_token_quant_int8_large_offsets` (MetaX 2026-12-12; Hopper 2026-12-14)
+- [x] `pytest -q tests/test_per_token_quant_int8.py --quick` (149 passed on PPU; 149 passed and 1 opt-in test skipped on MetaX; 149 passed and 1 skipped on Hopper, 2026-12-14; 149 passed and 1 skipped on Hygon, 2026-12-14)
+- [x] `pytest -q tests/test_per_token_quant_int8.py` (320 passed and 1 opt-in test skipped on MetaX; 320 passed and 1 skipped on Hopper, 2026-12-14; 320 passed and 1 skipped on Hygon, 2026-12-14)
+- [x] `FLAGGEMS_VLLM_RUN_LARGE_OFFSET_TESTS=1 pytest -q tests/test_per_token_quant_int8.py::test_per_token_quant_int8_large_offsets` (MetaX 2026-12-12; Hopper 2026-12-14; Hygon 2026-12-14)
 - [x] PPU latency sweep for the benchmark's default shapes
 - [x] F1: PPU expanded vectorization sweep across FP16/BF16/FP32, layouts,
       `VEC_SIZE`, and `num_warps`, plus generated-code comparison. Decision:
@@ -265,54 +274,71 @@ passes on all three (Hopper 2026-12-14).
       Decision: do not adopt because gains are inconsistent.
 - [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 1 --warmup 1` (MetaX, 2026-12-12)
 - [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 20 --warmup 10` (Hopper, 2026-12-14: SpeedUp 0.994-1.158)
-- [ ] Run targeted tests on every affected backend, including the MetaX flat kernel path. (MetaX 2026-12-12; Hopper 2026-12-14; other backends pending)
+- [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 20 --warmup 10` (Hygon, 2026-12-14: SpeedUp 0.928-1.224, mean 1.040)
+- [ ] Run targeted tests on every affected backend, including the MetaX flat kernel path. (PPU, MetaX, Hopper and Hygon validated; MThreads pending)
 - [x] Hopper test compatibility: the strict vLLM 0.13 reference receives a contiguous copy of non-contiguous views (test-only change; GEMS still runs on the original layout).
 - [x] Run `pre-commit` on all changed files. (`pre-commit` was unavailable on the Hopper host; the equivalent black/isort/flake8 hooks passed on 2026-12-14.)
-- [x] Confirm the production path still has no Torch compute fallback. (PPU, MetaX, Hopper)
-- [ ] Update the PR review threads after each item is fixed and validated.
+- [x] Confirm the production path still has no Torch compute fallback. (PPU, MetaX, Hopper, Hygon)
+- [x] Update the PR review threads after each item is fixed and validated. (All four comments replied on 2026-12-14.)
+- [x] Update the PR head with source-only fix commits and merge current `main` (`a3dce50`; 4 tune-config conflicts resolved).
 
-## PR Comment Audit (2026-12-14)
+## PR Comment Audit (updated 2026-12-17)
 
 Source: `flagos-ai/FlagGems-vllm#956`, fetched from
-`GET /pulls/956/comments` and `GET /issues/956/comments`. The PR head is still
-`Kafka-Hatsune:ops/per_token_quant_int8@b452f52`; the five fix-branch commits
-(`b0f3484`, `8fab3b7`, `75ee435`, `3587b4b`, `657b3ba`) plus the current local
-Hopper test/doc changes are not yet in the PR.
+`GET /pulls/956/comments` and `GET /issues/956/comments`. The PR head is now
+`Kafka-Hatsune:ops/per_token_quant_int8@a3dce50`. It contains the source-only
+INT64 fix (`9d1ceac`) and Hygon short-row prune (`4946bfc`), plus a merge of
+`upstream/main@2f1cdf7` that resolved four `tune_configs.yaml` conflicts. All
+four comments were replied to on 2026-12-14. The fix-branch docs and test
+changes remain local and are intentionally not in the PR.
 
 | Comment | Location | Reviewer ask | Branch state | Remaining action |
 | --- | --- | --- | --- | --- |
-| `4740826801` (F1) | `src/flaggems_vllm/ops/per_token_quant_int8.py:162` | Explain the difference between `max_contiguous` and the FP8 `NGROUPS`/tile-packing approach; justify the hint; benchmark the FP8-style alternative | Hint retained; PPU/MetaX/Hopper hint/no-hint data recorded; PPU generated-code comparison done | Reply in the thread with the data. Explicitly map the FP8 tiling mechanism to the existing `BLOCK_M`/`ROW_TILES`/`QUANT_PARTS`/`REDUCE_GROUP` autotune knobs. Optional: add a Hopper strided/transposed sweep |
-| `4740949527` (F2) | `src/flaggems_vllm/runtime/backend/_nvidia/hopper/tune_configs.yaml:177` | Evaluate the search-space size and whether it belongs in `flagtune` expand | 492 raw; 1-90 after pruning; 3.5-9.5 s cold, 0.6-0.8 s hot; 2.9-12 MB cache | Reply with the measurements and the "retain YAML" decision. No code change |
-| `4740981897` (F4) | `src/flaggems_vllm/ops/per_token_quant_int8.py:1` | Use INT64 row/stride offsets in the common and MetaX flat kernels | Common rows and non-unit column offsets are INT64; MetaX row/output bases are INT64; large-offset regression passes on PPU/MetaX/Hopper | Reply with the fix locations and test evidence. Ensure the `b0f3484` commit is in the PR |
-| `7282260549` (F3) | General PR comment | Evaluate Main+Tail for non-power-of-two hidden sizes | PPU/MetaX evaluated with exact correctness but inconsistent gains; not adopted. Hopper core benchmark stayed at 0.994x-1.158x, so no new padding regression appeared | Reply with the decision and evidence. No code change |
+| `4740826801` (F1) | `src/flaggems_vllm/ops/per_token_quant_int8.py:170` | Explain the difference between `max_contiguous` and the FP8 `NGROUPS`/tile-packing approach; justify the hint; benchmark the FP8-style alternative | Hint retained; PPU/MetaX/Hopper hint/no-hint data recorded; PPU generated-code comparison done | Replied 2026-12-14. No code change. Optional: add a Hopper strided/transposed benchmark variant |
+| `4740949527` (F2) | `src/flaggems_vllm/runtime/backend/_nvidia/hopper/tune_configs.yaml:177` | Evaluate the search-space size and whether it belongs in `flagtune` expand | 492 raw; 1-90 after pruning; 3.5-9.5 s cold, 0.6-0.8 s hot; 2.9-12 MB cache | Replied 2026-12-14. No code change; retain YAML |
+| `4740981897` (F4) | `src/flaggems_vllm/ops/per_token_quant_int8.py:168` | Use INT64 row/stride offsets in the common and MetaX flat kernels | Common rows and non-unit column offsets are INT64; MetaX row/output bases are INT64; large-offset regression passes on PPU/MetaX/Hopper/Hygon | Replied 2026-12-14. Source fix is in the PR as `9d1ceac` |
+| `7282260549` (F3) | General PR comment | Evaluate Main+Tail for non-power-of-two hidden sizes | PPU/MetaX evaluated with exact correctness but inconsistent gains; not adopted. Hopper core benchmark stayed at 0.994x-1.158x, so no new padding regression appeared | Replied 2026-12-14. No code change |
 
-PR-level blockers still open:
+PR-level status and remaining blockers:
 
-- Update the PR head from `ops/per_token_quant_int8@b452f52` to a branch/commit
-  that contains the fix-branch work, then re-request review.
-- Post replies on all three review threads and the general comment. All four
-  currently have no reply (`in_reply_to_id` is null).
+- [x] Update the PR head from `b452f52` with the fix-branch source work and
+  resolve conflicts with current `main` (PR head is now `a3dce50`).
+- [x] Post replies on all three review threads and the general comment
+  (replied 2026-12-14).
 - Refresh the PR description validation/performance tables: they still show the
   December 6 H800/H20 run on `b452f52`, before the INT64 fix and the new tests.
+  Add the Hygon core result (0.928x-1.224x, mean 1.040x; vendor vLLM 0.8.5
+  `lmslim` baseline, kernel mode) and note the Hygon vLLM 0.13 rounding shim.
   If the table must remain CUDA-Graph based, rerun the H20
-  `--mode cudagraph --warmup 20 --iter 100` benchmark on the fix branch.
+  `--mode cudagraph --warmup 20 --iter 100` benchmark on the updated PR head.
 - Re-run H800 validation after the INT64 change, or state that the H20 result is
   the representative sm_90 result.
 - The PR "Progress" checklist is still open for "Code review complete" and
-  "Follow up on the previously reported Hygon and PPU performance gaps". PPU has
-  fix-branch evidence; Hygon and MThreads still need targeted validation.
+  "Follow up on the previously reported Hygon and PPU performance gaps". PPU and
+  Hygon now have fix-branch evidence (Hygon: 320 passed, 1 skipped and
+  0.928x-1.224x core); MThreads still needs targeted validation or an explicit
+  statement that the common fallback is the supported path.
 - Commit and push the current test/doc changes before the PR can consume them.
+- Hygon comprehensive (27 shapes x 3 dtypes) has not been run; only the 5-shape
+  core matrix is available. Run it only if the PR description needs a Hygon
+  comprehensive table.
 
-## Code-Level Remaining Work (2026-12-14)
+## Code-Level Remaining Work (2026-12-17)
 
 ### Current Hopper host
 
 - No production kernel change is required for F1-F4. F1 keeps
-  `tl.max_contiguous` (`src/flaggems_vllm/ops/per_token_quant_int8.py:162` and
-  `:199`), F2 keeps the YAML, F3 is not adopted, and F4 already uses INT64
-  offsets (`:160`, `:167`, `:206`, `:216`).
-- Commit the test compatibility change and this document update. The test-only
-  `_vllm_reference` helper is at `tests/test_per_token_quant_int8.py:74`.
+  `tl.max_contiguous` (`src/flaggems_vllm/ops/per_token_quant_int8.py:170` and
+  `:207`), F2 keeps the YAML, F3 is not adopted, and F4 already uses INT64
+  offsets (`:168`, `:175`, `:214`, `:224` and `:230`); the MetaX flat kernel
+  uses INT64 `row`/`in_base`/`out_base`
+  (`src/flaggems_vllm/runtime/backend/_metax/ops/per_token_quant_int8.py:150`).
+- Commit/push the fix-branch test/doc changes. The test-only `_vllm_reference`
+  helper is at `tests/test_per_token_quant_int8.py:74`; the Hygon bounded
+  comparison helper is at `tests/test_per_token_quant_int8.py:87`. The PR head
+  intentionally contains source-only changes.
+- Hygon production changes are already in the PR head (`4946bfc`); no further
+  production kernel work is needed there.
 - Optional maintainability work: add a short comment at the `max_contiguous`
   sites recording the measured Hopper/PPU/MetaX decision, and add a Hopper
   strided/transposed benchmark variant so the F1 comparison is reproducible.
@@ -344,11 +370,18 @@ PR-level blockers still open:
 
 ### Hygon
 
-- The YAML exists at
-  `src/flaggems_vllm/runtime/backend/_hygon/tune_configs.yaml:1000`, but the
-  fix branch has no Hygon validation. Run the quick/full functional suites and
-  the core benchmark, then update the YAML only if the reported performance gap
-  persists. This is the main open platform-specific tuning task.
+- Validated on 8x Hygon BW with vendor vLLM 0.8.5.post1. The short-row
+  performance gap is fixed by a Hygon-only autotune prune rather than by
+  editing `_hygon/tune_configs.yaml`.
+- `_prune_quant_configs` now caps `num_warps` at 2 for `BLOCK_N <= 512` on
+  Hygon. Before the cap, bf16 `(83, 512)` selected `VEC_SIZE=16,
+  num_warps=8` and measured 0.864x; after the cap it selects a <=2-warp
+  candidate and measures 1.200x.
+- The prune is already in the PR head (`4946bfc`); only the test tolerance and
+  this document remain uncommitted on the fix branch. No further Hygon code
+  work is required. The YAML at
+  `src/flaggems_vllm/runtime/backend/_hygon/tune_configs.yaml:1000` is
+  retained unchanged.
 
 ### MThreads
 
@@ -405,6 +438,18 @@ PR-level blockers still open:
 | 2026-12-14 | Strict-vLLM reference compatibility for non-contiguous tests | Test-only contiguous-copy reference; GEMS still runs on the original layout |
 | 2026-12-14 | No-Torch-fallback static check (Hopper) | 0 violations |
 | 2026-12-14 | black/isort/flake8 on changed test file (Hopper) | Passed |
+| 2026-12-14 | Hygon environment (8x Hygon BW, ROCm/DTK) | PyTorch 2.4.1+das.opt1.dtk25041, Triton 3.6.0+dtk2604, vendor vLLM 0.8.5.post1 |
+| 2026-12-14 | Hygon quick functional suite | 149 passed, 1 skipped |
+| 2026-12-14 | Hygon full functional suite | 320 passed, 1 skipped |
+| 2026-12-14 | Hygon large-offset INT64 regression | Passed |
+| 2026-12-14 | Hygon correctness vs vLLM 0.13 rounding semantics | Scales exact; only isolated int8 +/-1 codes, test-only bounded tolerance |
+| 2026-12-14 | Hygon short-row autotune prune (`BLOCK_N <= 512`) | bf16 `(83, 512)` 0.864x -> 1.200x; core shapes 0.928x-1.224x |
+| 2026-12-14 | No-Torch-fallback static check (changed Hygon file) | 0 violations |
+| 2026-12-14 | Formatting check (Hygon host) | black/isort/flake8 unavailable offline; changed files pass line-length checks |
+| 2026-12-14 | PR head updated with source-only INT64 and Hygon prune commits | `b452f52` -> `4946bfc`; tests/docs excluded from PR |
+| 2026-12-14 | Merged `upstream/main@2f1cdf7` into PR branch and resolved conflicts | 4 `tune_configs.yaml` conflicts resolved as union; PR head `a3dce50` |
+| 2026-12-14 | Posted replies to all four PR comments | F1/F2/F3/F4 replied |
+| 2026-12-17 | Added Hygon core benchmark summary and refreshed stale progress status | 15 measurements, 0.928x-1.224x (mean 1.040x); remaining: MThreads + PR description refresh |
 
 ## PPU Validation Notes
 
@@ -469,3 +514,52 @@ PR-level blockers still open:
   across FP16/BF16/FP32.
 - `pre-commit` was not installed on the host; equivalent black/isort/flake8
   checks passed, and `check_no_torch_fallback.py` reported 0 violations.
+
+## Hygon Validation Notes
+
+- Host: 8x Hygon BW, PyTorch 2.4.1+das.opt1.dtk25041,
+  Triton 3.6.0+dtk2604, vendor vLLM 0.8.5.post1, `flag-gems` 5.4.0,
+  vendor `hygon`. The environment was prepared with
+  `bash tools/setup.sh --no-venv hygon --skip-vllm --skip-compiler`.
+- Vendor vLLM 0.8.5 does not ship
+  `vllm.model_executor.layers.quantization.utils.int8_utils`; its production
+  implementation lives in `lmslim.layers.gemm.int8_utils`. That kernel rounds
+  with `nearbyint`, while the branch targets vLLM 0.13's `libdevice.round`.
+  Correctness runs injected a temporary in-process module implementing the
+  0.13 semantics; no repository code was changed for the shim. Benchmarks used
+  the vendor `lmslim` kernel as the latency baseline.
+- Quick suite: 149 passed, 1 skipped. Full suite: 320 passed, 1 skipped. The
+  opt-in large-offset regression passed. A cold full run needs roughly
+  13 minutes because every new shape autotunes; with warm config/Triton caches
+  the same suite finishes in 7.9 s.
+- Strict zero tolerance exposes config/layout-dependent +/-1 LSB differences
+  on Hygon bf16. An early run failed only on `(1, 8192)` (10/8192 codes), while
+  a later strict full run failed 16 bf16 cases, including `(32, 4096)`,
+  strided/transposed layouts, and shuffled partition bit patterns; `(1, 8192)`
+  did not reproduce in that run. Every scale stayed bit-exact and all code
+  differences were <=1 LSB. `_assert_quantized_equal` therefore bounds Hygon
+  differences to <=1 LSB and <=0.2% of elements; all other vendors keep
+  `rtol=0, atol=0`. A broad quantization error would still fail because it
+  necessarily changes the row absmax/scale.
+- Short-row tuning: the Hygon YAML offered `num_warps` up to 8 for
+  `BLOCK_N=512`. Autotune picked 8 warps for bf16 `(83, 512)` and measured
+  0.864x. A sweep found 1-2 warps faster for `M=7` and `M=83`; the prune now
+  rejects >2 warps for `BLOCK_N <= 512` on Hygon. `(83, 512)` improved to
+  1.200x and the `(7, 512)` / `(2048, 512)` sanity checks stayed at
+  1.000x / 0.988x-1.038x.
+- Core benchmark (`--level core --iter 20 --warmup 10`, default kernel mode;
+  SpeedUp = vendor vLLM latency / GEMS latency). 15 measurements: min 0.928x,
+  max 1.224x, mean 1.040x, 0/15 below 0.9x.
+
+  | dtype | (7,512) | (7,4096) | (83,512) | (2048,4096) | (2048,13824) |
+  | --- | --- | --- | --- | --- | --- |
+  | bf16 | 1.000x | 0.943x | 1.200x | 0.965x | 0.980x |
+  | fp16 | 1.020x | 1.204x | 1.200x | 0.937x | 0.967x |
+  | fp32 | 1.010x | 1.020x | 1.224x | 0.996x | 0.928x |
+
+  All core shapes are above the 0.9x acceptance target. The comprehensive
+  27-shape x 3-dtype matrix has not been run on Hygon; the PR description
+  currently contains a comprehensive H800 table and a core H20 table.
+- `check_no_torch_fallback.py` reports 0 violations for the changed production
+  file. black/isort/flake8 were not installed on the offline Hygon host; the
+  changed files pass the repository line-length limits (88/120).
