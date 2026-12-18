@@ -18,11 +18,12 @@
   MetaX, and Hygon**. F1 was re-evaluated on PPU, MetaX, and Hopper and the
   contiguity hint retained; F2 was evaluated on Hopper and the current YAML
   retained; F3 Main+Tail was evaluated on PPU and MetaX but not adopted. Hygon
-  is functionally validated end-to-end and its short-row performance gap is
-  fixed with a vendor-scoped autotune prune. All four review comments were
-  replied to on 2026-12-14, and the PR head has been updated and merged with
-  current `main`. Remaining: MThreads config/validation and refreshing the PR
-  description validation/performance tables.
+  is functionally validated end-to-end, its short-row performance gap is fixed
+  with a vendor-scoped autotune prune, and its 27-shape x 3-dtype comprehensive
+  benchmark is recorded below. All four review comments were replied to on
+  2026-12-14, and the PR head has been updated and merged with current `main`.
+  Remaining: MThreads config/validation and refreshing the PR description
+  validation/performance tables.
 
 ## Progress Summary
 
@@ -275,6 +276,7 @@ regression passes on all four (Hopper/Hygon 2026-12-14).
 - [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 1 --warmup 1` (MetaX, 2026-12-12)
 - [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 20 --warmup 10` (Hopper, 2026-12-14: SpeedUp 0.994-1.158)
 - [x] `pytest -q benchmark/test_per_token_quant_int8.py --level core --iter 20 --warmup 10` (Hygon, 2026-12-14: SpeedUp 0.928-1.224, mean 1.040)
+- [x] `pytest -q benchmark/test_per_token_quant_int8.py --level comprehensive --iter 20 --warmup 10` (Hygon, 2026-12-18: 81 measurements, SpeedUp 0.736-2.839, mean 1.054, 5/81 below 0.9)
 - [ ] Run targeted tests on every affected backend, including the MetaX flat kernel path. (PPU, MetaX, Hopper and Hygon validated; MThreads pending)
 - [x] Hopper test compatibility: the strict vLLM 0.13 reference receives a contiguous copy of non-contiguous views (test-only change; GEMS still runs on the original layout).
 - [x] Run `pre-commit` on all changed files. (`pre-commit` was unavailable on the Hopper host; the equivalent black/isort/flake8 hooks passed on 2026-12-14.)
@@ -282,15 +284,16 @@ regression passes on all four (Hopper/Hygon 2026-12-14).
 - [x] Update the PR review threads after each item is fixed and validated. (All four comments replied on 2026-12-14.)
 - [x] Update the PR head with source-only fix commits and merge current `main` (`a3dce50`; 4 tune-config conflicts resolved).
 
-## PR Comment Audit (updated 2026-12-17)
+## PR Comment Audit (updated 2026-12-18)
 
 Source: `flagos-ai/FlagGems-vllm#956`, fetched from
 `GET /pulls/956/comments` and `GET /issues/956/comments`. The PR head is now
 `Kafka-Hatsune:ops/per_token_quant_int8@a3dce50`. It contains the source-only
 INT64 fix (`9d1ceac`) and Hygon short-row prune (`4946bfc`), plus a merge of
 `upstream/main@2f1cdf7` that resolved four `tune_configs.yaml` conflicts. All
-four comments were replied to on 2026-12-14. The fix-branch docs and test
-changes remain local and are intentionally not in the PR.
+four comments were replied to on 2026-12-14. Fix-branch test/doc changes have
+been committed and pushed on `fix/per_token_quant_int8-review` and are
+intentionally not in the PR.
 
 | Comment | Location | Reviewer ask | Branch state | Remaining action |
 | --- | --- | --- | --- | --- |
@@ -307,7 +310,8 @@ PR-level status and remaining blockers:
   (replied 2026-12-14).
 - Refresh the PR description validation/performance tables: they still show the
   December 6 H800/H20 run on `b452f52`, before the INT64 fix and the new tests.
-  Add the Hygon core result (0.928x-1.224x, mean 1.040x; vendor vLLM 0.8.5
+  Add the Hygon core result (0.928x-1.224x, mean 1.040x) and comprehensive
+  result (0.736x-2.839x, mean 1.054x, 5/81 below 0.9x; vendor vLLM 0.8.5
   `lmslim` baseline, kernel mode) and note the Hygon vLLM 0.13 rounding shim.
   If the table must remain CUDA-Graph based, rerun the H20
   `--mode cudagraph --warmup 20 --iter 100` benchmark on the updated PR head.
@@ -316,14 +320,15 @@ PR-level status and remaining blockers:
 - The PR "Progress" checklist is still open for "Code review complete" and
   "Follow up on the previously reported Hygon and PPU performance gaps". PPU and
   Hygon now have fix-branch evidence (Hygon: 320 passed, 1 skipped and
-  0.928x-1.224x core); MThreads still needs targeted validation or an explicit
-  statement that the common fallback is the supported path.
-- Commit and push the current test/doc changes before the PR can consume them.
-- Hygon comprehensive (27 shapes x 3 dtypes) has not been run; only the 5-shape
-  core matrix is available. Run it only if the PR description needs a Hygon
-  comprehensive table.
+  0.736x-2.839x comprehensive, mean 1.054x); MThreads still needs targeted
+  validation or an explicit statement that the common fallback is the supported
+  path.
+- [x] Commit and push the fix-branch test/doc changes; the PR head intentionally
+  remains source-only.
+- [x] Run Hygon comprehensive (27 shapes x 3 dtypes) on 2026-12-18: 81
+  measurements, 0.736x-2.839x, mean 1.054x, 5/81 below 0.9x.
 
-## Code-Level Remaining Work (2026-12-17)
+## Code-Level Remaining Work (2026-12-18)
 
 ### Current Hopper host
 
@@ -333,9 +338,10 @@ PR-level status and remaining blockers:
   offsets (`:168`, `:175`, `:214`, `:224` and `:230`); the MetaX flat kernel
   uses INT64 `row`/`in_base`/`out_base`
   (`src/flaggems_vllm/runtime/backend/_metax/ops/per_token_quant_int8.py:150`).
-- Commit/push the fix-branch test/doc changes. The test-only `_vllm_reference`
-  helper is at `tests/test_per_token_quant_int8.py:74`; the Hygon bounded
-  comparison helper is at `tests/test_per_token_quant_int8.py:87`. The PR head
+- The fix-branch test/doc changes are committed and pushed on
+  `fix/per_token_quant_int8-review`. The test-only `_vllm_reference` helper is
+  at `tests/test_per_token_quant_int8.py:74`; the Hygon bounded comparison
+  helper is at `tests/test_per_token_quant_int8.py:87`. The PR head
   intentionally contains source-only changes.
 - Hygon production changes are already in the PR head (`4946bfc`); no further
   production kernel work is needed there.
@@ -377,11 +383,17 @@ PR-level status and remaining blockers:
   Hygon. Before the cap, bf16 `(83, 512)` selected `VEC_SIZE=16,
   num_warps=8` and measured 0.864x; after the cap it selects a <=2-warp
   candidate and measures 1.200x.
-- The prune is already in the PR head (`4946bfc`); only the test tolerance and
-  this document remain uncommitted on the fix branch. No further Hygon code
-  work is required. The YAML at
+- The prune is already in the PR head (`4946bfc`); the test tolerance and this
+  document are committed and pushed on the fix branch and intentionally
+  excluded from the PR. The YAML at
   `src/flaggems_vllm/runtime/backend/_hygon/tune_configs.yaml:1000` is
   retained unchanged.
+- Comprehensive benchmark: 81 measurements, 0.736x-2.839x, mean 1.054x, 5/81
+  below 0.9x. The five low points are on `(1, 2048)`, `(512, 8192)`,
+  `(1024, 4096)`, and `(4096, 4096)`. A longer-sample recheck moved four of the
+  five above 0.9x, while fp16 `(512, 8192)` remained 0.805x. No further
+  correctness code work is required; fp16 `(512, 8192)` is the clear follow-up
+  optimization candidate.
 
 ### MThreads
 
@@ -450,6 +462,8 @@ PR-level status and remaining blockers:
 | 2026-12-14 | Merged `upstream/main@2f1cdf7` into PR branch and resolved conflicts | 4 `tune_configs.yaml` conflicts resolved as union; PR head `a3dce50` |
 | 2026-12-14 | Posted replies to all four PR comments | F1/F2/F3/F4 replied |
 | 2026-12-17 | Added Hygon core benchmark summary and refreshed stale progress status | 15 measurements, 0.928x-1.224x (mean 1.040x); remaining: MThreads + PR description refresh |
+| 2026-12-18 | Hygon comprehensive benchmark (`--level comprehensive --mode kernel --iter 20 --warmup 10`) | 81 measurements: 0.736x-2.839x (mean 1.054x); 5/81 below 0.9x |
+| 2026-12-18 | Hygon low-shape recheck (`--iter 100 --warmup 20`) | 4/5 original low points moved above 0.9x; fp16 `(512, 8192)` remained 0.805x |
 
 ## PPU Validation Notes
 
@@ -557,9 +571,49 @@ PR-level status and remaining blockers:
   | fp16 | 1.020x | 1.204x | 1.200x | 0.937x | 0.967x |
   | fp32 | 1.010x | 1.020x | 1.224x | 0.996x | 0.928x |
 
-  All core shapes are above the 0.9x acceptance target. The comprehensive
-  27-shape x 3-dtype matrix has not been run on Hygon; the PR description
-  currently contains a comprehensive H800 table and a core H20 table.
+  All core shapes are above the 0.9x acceptance target.
+- Comprehensive benchmark (`--level comprehensive --mode kernel --iter 20
+  --warmup 10`; same baseline and SpeedUp definition). 27 shapes x 3 dtypes =
+  81 measurements: min 0.736x, max 2.839x, mean 1.054x, 5/81 below 0.9x. Per
+  dtype: bf16 0.736x-1.280x (mean 1.045x), fp16 0.828x-1.222x (mean 1.023x),
+  fp32 0.924x-2.839x (mean 1.094x).
+
+  | Shape | bf16 | fp16 | fp32 |
+  | --- | --- | --- | --- |
+  | (1, 128) | 1.000x | 0.923x | 1.000x |
+  | (1, 2048) | 0.850x | 1.000x | 1.000x |
+  | (1, 8192) | 1.186x | 1.187x | 1.020x |
+  | (7, 512) | 0.990x | 1.000x | 1.020x |
+  | (7, 4096) | 1.062x | 1.000x | 0.981x |
+  | (7, 5120) | 1.020x | 1.000x | 1.020x |
+  | (7, 5137) | 1.187x | 1.196x | 1.208x |
+  | (7, 13824) | 1.073x | 1.075x | 1.034x |
+  | (16, 2048) | 1.188x | 1.187x | 1.187x |
+  | (32, 4096) | 1.220x | 1.163x | 1.076x |
+  | (64, 8192) | 1.154x | 1.096x | 1.048x |
+  | (83, 512) | 1.204x | 1.042x | 1.220x |
+  | (83, 4096) | 1.176x | 1.019x | 0.930x |
+  | (83, 5120) | 1.017x | 0.967x | 0.986x |
+  | (83, 13824) | 0.913x | 0.914x | 1.022x |
+  | (128, 1024) | 1.020x | 1.020x | 1.000x |
+  | (128, 4097) | 1.018x | 1.018x | 1.017x |
+  | (256, 2048) | 1.196x | 1.176x | 1.148x |
+  | (512, 8192) | 0.964x | 0.828x | 2.839x |
+  | (1024, 4096) | 0.736x | 0.893x | 0.952x |
+  | (2048, 512) | 1.013x | 1.013x | 1.025x |
+  | (2048, 4096) | 0.960x | 0.948x | 0.996x |
+  | (2048, 5120) | 0.904x | 0.928x | 0.987x |
+  | (2048, 13824) | 0.975x | 0.965x | 0.935x |
+  | (4096, 2048) | 1.280x | 1.222x | 0.924x |
+  | (4096, 4096) | 0.953x | 0.893x | 0.998x |
+  | (4096, 8192) | 0.962x | 0.944x | 0.978x |
+
+  The five sub-0.9x results are bf16 `(1, 2048)` 0.850x, bf16 `(1024, 4096)`
+  0.736x, fp16 `(512, 8192)` 0.828x, fp16 `(1024, 4096)` 0.893x, and fp16
+  `(4096, 4096)` 0.893x. A longer-sample recheck of the four affected shapes
+  (`--iter 100 --warmup 20`) moved four of those five points above 0.9x, while
+  fp16 `(512, 8192)` remained 0.805x. Small-shape results around 0.8x-1.0x are
+  near the ~8 us launch-overhead floor.
 - `check_no_torch_fallback.py` reports 0 violations for the changed production
   file. black/isort/flake8 were not installed on the offline Hygon host; the
   changed files pass the repository line-length limits (88/120).
